@@ -26,6 +26,13 @@ p.write_text(s)
 p=P('server/scanjob.cpp')
 s=sub(p.read_text(),'#include "imageformats/jpegencoder.h"','#include "imageformats/jpegencoder.h"\n#include "interpolation.h"')
 s=sub(s,'  bool mColorScan;','  bool mColorScan=false;\n  int outputDpi=0,outputWidth=0,outputHeight=0;')
+s=sub(s,'''  if (mColorMode.empty()) {
+    if (mIntent == "Photo")
+      mColorMode = mpScanner->colorScanModeName();
+    else
+      mColorMode = mpScanner->grayScanModeName();''','''  if (mColorMode.empty()) {
+    mColorScan = (mIntent == "Photo");
+    mColorMode = mColorScan ? mpScanner->colorScanModeName() : mpScanner->grayScanModeName();''')
 s=sub(s,'  double px_per_unit = 1.0;', '''  if (res_dpi!=75 && res_dpi!=150 && res_dpi!=300 && res_dpi!=600 && res_dpi!=1200 &&
       res_dpi!=2400 && res_dpi!=4800 && res_dpi!=9600 && res_dpi!=19200) {
     err=PWG_INVALID_SCAN_TICKET;
@@ -68,7 +75,7 @@ s=sub(s,'  while (isProcessing()) {\n    int linesWritten = 0;', '''  if (isProc
   }
   while (isProcessing()) {
     int linesWritten = 0;
-    const int inputHeight=mpSession->parameters()->lines;
+    const int inputHeight=scaler ? mpSession->parameters()->lines : pEncoder->height();
     auto emitLine=[&](const void* data){
       if(!isProcessing() || !os) throw std::runtime_error("Scan stopped");
       pEncoder->writeLine(data);

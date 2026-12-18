@@ -1,6 +1,11 @@
 import os,pathlib,subprocess,re,concurrent.futures
 base=pathlib.Path(__file__).resolve().parent
-os.environ['MACOSX_DEPLOYMENT_TARGET']='11.0'
+os.environ.setdefault('MACOSX_DEPLOYMENT_TARGET', '11.0')
+
+def replace_once(source, old, new):
+ if source.count(old) != 1:
+  raise RuntimeError(f'Expected one upstream match: {old!r}')
+ return source.replace(old, new)
 subprocess.run(['tar','-xf','airsane.tar.gz'],cwd=base,check=True)
 os.chdir(base/'AirSane-0.4.16')
 P=pathlib.Path
@@ -15,17 +20,18 @@ p.write_text(s)
 p=P('web/httpserver.cpp')
 s=p.read_text()
 for typ,cond in [('sockaddr_in','ntohl(addr.in.sin_addr.s_addr) == INADDR_LOOPBACK'),('sockaddr_in6','IN6_IS_ADDR_LOOPBACK(&addr.in6.sin6_addr)')]:
- s=s.replace('sizeof('+typ+'));\n          r.push_back(addr);','sizeof('+typ+'));\n          if ('+cond+') r.push_back(addr);')
+ s=replace_once(s,'sizeof('+typ+'));\n          r.push_back(addr);','sizeof('+typ+'));\n          if ('+cond+') r.push_back(addr);')
 p.write_text(s)
 p=P('server/server.cpp')
 s=p.read_text()
 if 'request.header("Origin")' not in s:
  marker='Server::onRequest(const Request& request, Response& response)\n{'
- s=s.replace(marker,marker+'''
+ s=replace_once(s,marker,marker+'''
   const auto& host = request.header("Host");
   if (!request.header("Origin").empty() || !request.header("Sec-Fetch-Mode").empty() ||
       (host != "localhost:18612" && host != "localhost.:18612" && host != "[::1]:18612" && host != "127.0.0.1:18612")) {
     response.setStatus(HttpServer::HTTP_BAD_REQUEST);
+    response.send();
     return;
   }
 ''')
