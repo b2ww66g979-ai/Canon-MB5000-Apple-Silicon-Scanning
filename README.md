@@ -57,6 +57,10 @@ proprietary ICA driver or a way to reboot the printer remotely.
   verifies the PNG pixels, dimensions, and checksums in memory. It saves no
   image, does not open Photos, and cancels only its own job for cleanup. Run
   it only when nobody else is using the scanner.
+- `python3 tools/scan-check.py --dpi 1200` checks the BJNP bridge at its
+  native flatbed maximum. It verifies the returned PNG pixels, approximate
+  crop dimensions and the embedded resolution on both axes. This is not a
+  full-bed scan and does not test the 600 dpi WSD fallback.
 - `python3 -m unittest discover -s tests` tests the image checker without
   requiring a scanner.
 - `bash tools/check-build.sh ./airsaned` also runs at the end of the source
@@ -67,7 +71,12 @@ proprietary ICA driver or a way to reboot the printer remotely.
 If the Mac can see the printer but the scan check reports that the device
 was unavailable, there may be a printer-side session problem. A host-side
 restart alone did not resolve one reproduced instance; restarting the
-printer with its own power button did. This tool does not power-cycle it.
+printer with its own power button did. In a later MB5060 test after a physical
+restart, the installed BJNP bridge returned a complete 236 × 236 PNG with
+1200 dpi metadata. Cancelling one active 1200 dpi job returned no image bytes,
+and the next 1200 dpi crop succeeded without another restart. This single
+test does not establish that the intermittent session refusal is fixed.
+This tool does not power-cycle the printer.
 
 ### Offline BJNP checks
 

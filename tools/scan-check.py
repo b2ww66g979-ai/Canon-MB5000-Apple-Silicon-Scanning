@@ -61,10 +61,11 @@ def cancel(path):
 
 
 
-def verify_png(data):
+def verify_png(data, max_edge=128, expected_dpi=None):
     if not data.startswith(PNG_SIGNATURE):
         raise ValueError("No PNG image returned")
     at, info, compressed = 8, None, bytearray()
+    pixels_per_meter = None
     while at + 12 <= len(data):
         length, = struct.unpack_from(">I", data, at)
         end = at + 12 + length
@@ -77,11 +78,15 @@ def verify_png(data):
             raise ValueError("PNG has a bad chunk checksum")
         if tag == b"IHDR" and at == 8 and length == 13:
             info = struct.unpack(">IIBBBBB", payload)
+        elif tag == b"pHYs" and length == 9:
+            x, y, unit = struct.unpack(">IIB", payload)
+            if unit == 1:
+                pixels_per_meter = (x, y)
         elif tag == b"IDAT":
             compressed.extend(payload)
         elif tag == b"IEND" and length == 0 and end == len(data) and info and compressed:
             w, h, depth, colour, comp, filt, interlace = info
-            if not (0 < w <= 128 and 0 < h <= 128 and
+            if not (0 < w <= max_edge and 0 < h <= max_edge and
                     (depth, colour, comp, filt, interlace) == (8, 2, 0, 0, 0)):
                 raise ValueError("Unexpected dimensions or format for the small RGB crop")
             rows = zlib.decompressobj()
@@ -90,36 +95,45 @@ def verify_png(data):
             if (not rows.eof or rows.unused_data or len(decoded) != stride * h
                     or any(x > 4 for x in decoded[::stride])):
                 raise ValueError("PNG pixels are truncated or malformed")
+            if expected_dpi is not None and (pixels_per_meter is None or any(
+                    abs(value * 0.0254 - expected_dpi) > 1 for value in pixels_per_meter)):
+                raise ValueError(f"PNG does not report {expected_dpi} dpi on both axes")
             return w, h
         at = end
     raise ValueError("PNG did not contain a complete image")
 
 
-def crop():
-    path = start(60, 300)
+def crop(dpi=300):
+    path = start(60, dpi)
     try:
         with call(path + "/NextDocument") as response:
             data = response.read(MAX_CROP_BYTES + 1)
         if len(data) > MAX_CROP_BYTES:
             raise ValueError("The small scan exceeded the expected size")
-        width, height = verify_png(data)
-        # 60 three-hundredths of an inch at 300 dpi. Allow device rounding.
-        if not (58 <= width <= 61 and 58 <= height <= 61):
-            raise ValueError(f"Expected a ~60 × 60 crop; got {width} × {height}")
-        print(f"PASS: complete {width} × {height} RGB PNG ({len(data)} bytes)")
+        if dpi == 1200:
+            width, height = verify_png(data, max_edge=256, expected_dpi=dpi)
+            if not all(232 <= edge <= 244 for edge in (width, height)):
+                raise ValueError(f"Expected a ~240 × 240 crop; got {width} × {height}")
+        else:
+            width, height = verify_png(data)
+            if not all(58 <= edge <= 61 for edge in (width, height)):
+                raise ValueError(f"Expected a ~60 × 60 crop; got {width} × {height}")
+        print(f"PASS: complete {width} × {height} RGB PNG ({len(data)} bytes), requested {dpi} dpi")
     finally:
         cancel(path)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--status", action="store_true", help="read-only: do not move the scanner")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--status", action="store_true", help="read-only: do not move the scanner")
+    modes.add_argument("--dpi", type=int, choices=(300, 1200), help="request a small photo crop")
     args = parser.parse_args()
     try:
         if args.status:
             print(status().findtext(".//{*}State", "Unknown"))
         else:
-            crop()
+            crop(args.dpi or 300)
     except urllib.error.HTTPError as exc:
         if exc.code == 503:
             print("FAIL: scanner was unavailable before sending image data. "
