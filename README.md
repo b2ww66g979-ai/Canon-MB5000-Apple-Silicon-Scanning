@@ -13,9 +13,9 @@ Local Image Capture helper for a Canon MAXIFY MB5060. The helper listens on loop
 
 The build recipes expect the following unmodified upstream archives next to the scripts (rename as indicated): AirSane 0.4.16 (`airsane.tar.gz`), sane-backends 1.4.0 (`sane.tar.gz`), libusb 1.0.30 (`libusb.tar.bz2`), IJG JPEG 10 (`jpeg.tar.gz`), and libpng 1.6.59 (`png.tar.xz`). Use the official upstream downloads. No Canon binaries, scan images, machine logs or private configuration are provided.
 
-With Apple Command Line Tools and Python 3, run `bash compile.sh` from a fresh directory. The tested binary was assembled by relinking the patched AirSane objects with the portable libusb static library; the combined fresh-directory build recipe has not been retested as a release installer.
+With Apple Command Line Tools and Python 3, run `bash compile.sh` from a fresh directory. A fresh build from these archives completed on Apple silicon and passed the standalone binary checks. This builds the executable; it is not a macOS installer.
 
-Point `SANE_CONFIG_DIR` to a directory with a `pixma.conf` declaring `auto_detection=no` and `bjnp://YOUR_SCANNER_IPV4:8612`. Run the helper with the defaults in the build recipe (loopback only). Grant local network access to the helper if macOS asks. Compare with the original upstream licenses before redistributing binaries.
+Create a directory with a `pixma.conf` declaring `auto_detection=no` and `bjnp://YOUR_SCANNER_IPV4:8612`. Then run `bash tools/run-local.sh "/path/to/scanner config"`. This starts the helper in the foreground on loopback, with the web UI off; it does not start a scan or install a background service. Do not run it alongside an already installed bridge on port 18612. Use Control-C when idle to stop. Grant local network access to the helper if macOS asks. Compare the original upstream licenses before redistributing binaries.
 
 ## Scan cancellation and failed previews
 
