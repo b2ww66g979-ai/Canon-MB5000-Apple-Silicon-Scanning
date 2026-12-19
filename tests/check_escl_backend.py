@@ -45,7 +45,7 @@ def job_state(path):
     raise AssertionError(f"No status for test job {path}")
 
 
-def run(status, expected_status, expected_job, check_delete):
+def run(status, expected_status, expected_job):
     with TemporaryDirectory(prefix="canon-escl-test-") as temp:
         config = Path(temp)
         (config / "dll.conf").write_text("test\n")
@@ -83,8 +83,7 @@ def run(status, expected_status, expected_job, check_delete):
                 assert job_state(path) == expected_job, job_state(path)
                 with call(path, "DELETE"):
                     pass
-                if check_delete:
-                    assert job_state(path) == expected_job, job_state(path)
+                assert job_state(path) == expected_job, job_state(path)
                 print(f"{status}: HTTP {expected_status}, job {expected_job}")
                 if expected_status == 200:
                     with (config / "log").open() as observer:
@@ -137,6 +136,5 @@ def run(status, expected_status, expected_job, check_delete):
                     proc.wait()
 
 
-terminal_delete_fixed = "--terminal-delete-fixed" in sys.argv[2:]
-run("SANE_STATUS_INVAL", 503, ("Aborted", "0"), terminal_delete_fixed)
-run("Default", 200, ("Completed", "1"), terminal_delete_fixed)
+run("SANE_STATUS_INVAL", 503, ("Aborted", "0"))
+run("Default", 200, ("Completed", "1"))

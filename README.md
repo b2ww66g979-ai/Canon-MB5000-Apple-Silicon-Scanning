@@ -104,6 +104,10 @@ AirScan instance, not a macOS Image Capture button click.
 Once actual image bytes have been sent, HTTP cannot replace the
 status of that response; a later cancel may still interrupt its body.
 
+Image Capture also sends DELETE after downloading a scan. This cleanup
+does not turn a Completed or Aborted job into Canceled; the device still
+reports the actual final state and image count.
+
 ### Alternate Wi-Fi path: WS-Scan (WSD)
 
 The physical MB5060 advertises a separate WSD scanner service. On one tested

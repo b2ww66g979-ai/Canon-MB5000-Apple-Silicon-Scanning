@@ -70,18 +70,25 @@ replace("server/scanjob.cpp", [
       pEncoder->endDocument();
   mLastActive""", """  if (pEncoder)
       pEncoder->endDocument();
-  if (mCancelRequested || !os) {
-    mState = mCancelRequested ? canceled : aborted;
-    mStateReason = mCancelRequested ? PWG_JOB_CANCELED_BY_USER : PWG_ERRORS_DETECTED;
+  if (!os || (mCancelRequested && !isFinished())) {
+    const bool canceledByClient = mCancelRequested && !isFinished();
+    mState = canceledByClient ? canceled : aborted;
+    mStateReason = canceledByClient ? PWG_JOB_CANCELED_BY_USER : PWG_ERRORS_DETECTED;
     closeSession();
   }
   mLastActive"""),
     ("""  p->mState = canceled;
   p->mStateReason = PWG_JOB_CANCELED_BY_USER;
-  p->closeSession();""", """  p->mCancelRequested = true;
+  p->closeSession();""", """  // AirScan clients DELETE completed jobs as cleanup; keep their final result.
+  if (p->isFinished())
+    return *this;
+  p->mCancelRequested = true;
   struct : WorkerThread::Callable {
     Private* job = nullptr;
     void onCall() override {
+      // The transfer may have ended before this callback reached the worker.
+      if (job->isFinished())
+        return;
       job->mState = canceled;
       job->mStateReason = PWG_JOB_CANCELED_BY_USER;
       job->closeSession();
