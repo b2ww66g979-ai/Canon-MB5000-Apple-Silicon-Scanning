@@ -140,7 +140,8 @@ Image Capture also sends DELETE after downloading a scan. This cleanup
 does not turn a Completed or Aborted job into Canceled; the device still
 reports the actual final state and image count. If the backend errors in the
 first read while an explicit cancellation is already pending, the job
-is recorded as Canceled rather than Aborted.
+is recorded as Canceled rather than Aborted. The same rule applies when
+a client disconnects and then cancels while that job is still active.
 
 ### Alternate Wi-Fi path: WS-Scan (WSD)
 

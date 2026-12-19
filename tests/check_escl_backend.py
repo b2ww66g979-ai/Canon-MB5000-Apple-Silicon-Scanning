@@ -55,7 +55,7 @@ def wait_for_primed(log):
     raise AssertionError("The offline scanner never reached the encode gate")
 
 
-def disconnect_and_retry(config, proc, after_headers):
+def disconnect_and_retry(config, proc, after_headers, also_cancel=False):
     with (config / "log").open() as observer:
         observer.seek(0, 2)
         job = check.start(700, 150)
@@ -68,6 +68,9 @@ def disconnect_and_retry(config, proc, after_headers):
                     assert response.readline() == b"HTTP/1.1 200 OK\r\n"
             # Abort only our own legitimate local test request, not the server.
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    if also_cancel:
+        check.cancel(job)
+        assert job_state(job) == ("Canceled", "0"), job_state(job)
     for _ in range(90):
         assert proc.poll() is None
         try:
@@ -113,7 +116,7 @@ def two_clients(config):
     print("overlapping clients: second got 503, first completed, daemon idle")
 
 
-def run(status, expected_status, expected_job, early_cancel=False):
+def run(status, expected_status, expected_job, early_cancel=False, raced_disconnect=False):
     with TemporaryDirectory(prefix="canon-escl-test-") as temp:
         config = Path(temp)
         (config / "dll.conf").write_text("test\n")
@@ -127,7 +130,8 @@ def run(status, expected_status, expected_job, early_cancel=False):
                 "--mdns-announce=false", "--web-interface=false",
                 "--hotplug=false", "--network-hotplug=false", "--debug=true",
             ], env={**os.environ, "SANE_CONFIG_DIR": temp,
-                       **({"CANON_TEST_DELAY_FIRST_ROW": "1"} if early_cancel else {})},
+                       **({"CANON_TEST_DELAY_FIRST_ROW": "1"} if early_cancel else {}),
+                       **({"CANON_TEST_RACING_DISCONNECT": "1"} if raced_disconnect else {})},
                 stdout=logfile, stderr=logfile)
             try:
                 for _ in range(100):
@@ -142,6 +146,10 @@ def run(status, expected_status, expected_job, early_cancel=False):
                 # Verify the deterministic backend is reported, not a physical Canon.
                 with call("/eSCL/ScannerCapabilities") as response:
                     assert b"Noname" in response.read()
+                if raced_disconnect:
+                    disconnect_and_retry(config, proc, after_headers=False, also_cancel=True)
+                    print("overlapping disconnect and active DELETE retained Canceled/0")
+                    return
                 path = check.start(60, 150)
                 if early_cancel:
                     def read_early():
@@ -231,3 +239,5 @@ run("SANE_STATUS_INVAL", 503, ("Aborted", "0"))
 run("Default", 200, ("Completed", "1"))
 
 run("SANE_STATUS_INVAL", 409, ("Canceled", "0"), early_cancel=True)
+
+run("Default", 409, ("Canceled", "0"), raced_disconnect=True)

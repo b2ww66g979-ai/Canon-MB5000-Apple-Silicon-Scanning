@@ -82,8 +82,9 @@ static void logScanDiagnostic(const char* code) {
       pEncoder->endDocument();
   mLastActive""", """  if (pEncoder)
       pEncoder->endDocument();
-  if (!os || (mCancelRequested && !isFinished())) {
-    const bool canceledByClient = mCancelRequested && !isFinished();
+  const bool canceledByClient =
+      mState == canceled || (mCancelRequested && mState != completed);
+  if (!os || canceledByClient) {
     mState = canceledByClient ? canceled : aborted;
     mStateReason = canceledByClient ? PWG_JOB_CANCELED_BY_USER : PWG_ERRORS_DETECTED;
     closeSession();
@@ -99,8 +100,10 @@ static void logScanDiagnostic(const char* code) {
   struct : WorkerThread::Callable {
     Private* job = nullptr;
     void onCall() override {
-      // The transfer may have ended before this callback reached the worker.
-      if (job->isFinished())
+      // Only active jobs got here. Real completion wins, but a stream
+      // error racing with this active cancellation should not change it
+      // into an apparent scanner failure.
+      if (job->mState == completed)
         return;
       job->mState = canceled;
       job->mStateReason = PWG_JOB_CANCELED_BY_USER;

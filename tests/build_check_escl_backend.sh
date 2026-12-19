@@ -45,6 +45,12 @@ replace("server/scanjob.cpp", [
         std::this_thread::sleep_for(std::chrono::milliseconds(1200));
       }
       const auto status = mpSession->read(mFirstRow).status();"""),
+    ('  const bool canceledByClient =\n', """  if (std::getenv("CANON_TEST_RACING_DISCONNECT") && mCancelRequested) {
+    mState = aborted;
+    os.setstate(std::ios_base::badbit);
+  }
+  const bool canceledByClient =
+"""),
 ])
 PYTEST
 bash compile.sh
