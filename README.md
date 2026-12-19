@@ -68,3 +68,13 @@ If the Mac can see the printer but the scan check reports that the device
 was unavailable, there may be a printer-side session problem. A host-side
 restart alone did not resolve one reproduced instance; restarting the
 printer with its own power button did. This tool does not power-cycle it.
+
+### Offline BJNP checks
+
+Run `python3 tests/check_bjnp_patch.py sane.tar.gz` against the unmodified SANE
+1.4.0 archive. It applies the patch in a temporary directory and checks the
+three milliseconds-to-`timeval` conversions, interrupted-wait handling, and
+reset of the local session ID after the finish request. No printer is contacted.
+The timing fix matters for non-whole-second values; it does not change the
+default 10-second timeout or prove why a physical scanner sometimes refuses a
+session.
