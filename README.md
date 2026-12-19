@@ -16,3 +16,35 @@ The build recipes expect the following unmodified upstream archives next to the 
 With Apple Command Line Tools and Python 3, run `bash compile.sh` from a fresh directory. The tested binary was assembled by relinking the patched AirSane objects with the portable libusb static library; the combined fresh-directory build recipe has not been retested as a release installer.
 
 Point `SANE_CONFIG_DIR` to a directory with a `pixma.conf` declaring `auto_detection=no` and `bjnp://YOUR_SCANNER_IPV4:8612`. Run the helper with the defaults in the build recipe (loopback only). Grant local network access to the helper if macOS asks. Compare with the original upstream licenses before redistributing binaries.
+
+## Scan cancellation and failed previews
+
+The bridge now cleans up a cancelled scan on the same worker that owns its
+scanner session. A cancelled or disconnected client must not leave the job
+counting as an active scan. The HTTP connection suppresses SIGPIPE on macOS
+even if a linked library changes the process signal handler. A session that
+fails to open or reports invalid image geometry fails before the response body
+starts; an empty or incomplete transfer is not counted as a completed image.
+If failure occurs after the streaming HTTP response has begun, the job status
+and local logs indicate the failure (HTTP cannot change a status already sent).
+
+Validate this on hardware by first getting an Overview, cancelling a second
+Overview during transfer, and then verifying a fresh Overview and lossless PNG
+scan. A successful compile alone does not verify the scan or the feeder.
+
+### Hardware checks for this revision
+
+With an MB5060 over Wi-Fi and Image Capture on an Apple-silicon MacBook Air:
+
+- A scanner-side session refusal returned HTTP 503; the job reported Aborted
+  with zero images instead of returning an empty success.
+- After powering the printer off and on at its front panel, a 300 dpi crop
+  returned a real PNG, and a full-bed Overview displayed the originals.
+- Cancelling an in-progress Overview reported zero images. The next Overview
+  completed without restarting the helper or the printer, and the helper
+  returned to Idle. Image Capture can send DELETE to clean up a job after it
+  has already read the image; the job may then say Canceled with one image.
+
+These checks cover this flatbed workflow. The ADF and the MacBook Neo were
+not retested for this revision. This is the AirScan bridge, not Canon's
+proprietary ICA driver or a way to reboot the printer remotely.

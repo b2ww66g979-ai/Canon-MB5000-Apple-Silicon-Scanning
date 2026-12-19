@@ -1,5 +1,7 @@
 #!/bin/bash
 set -eu
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+
 cd "$(dirname "$0")"
 prefix="$PWD/sane-local"
 for archive in jpeg.tar.gz libusb.tar.bz2 png.tar.xz airsane.tar.gz; do

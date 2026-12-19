@@ -1,6 +1,6 @@
 import os,pathlib,subprocess,re,concurrent.futures
 base=pathlib.Path(__file__).resolve().parent
-os.environ['MACOSX_DEPLOYMENT_TARGET']='11.0'
+os.environ.setdefault('MACOSX_DEPLOYMENT_TARGET', '11.0')
 subprocess.run(['tar','-xf','airsane.tar.gz'],cwd=base,check=True)
 os.chdir(base/'AirSane-0.4.16')
 P=pathlib.Path
@@ -26,6 +26,8 @@ if 'request.header("Origin")' not in s:
   if (!request.header("Origin").empty() || !request.header("Sec-Fetch-Mode").empty() ||
       (host != "localhost:18612" && host != "localhost.:18612" && host != "[::1]:18612" && host != "127.0.0.1:18612")) {
     response.setStatus(HttpServer::HTTP_BAD_REQUEST);
+    response.send();
+
     return;
   }
 ''')
@@ -78,6 +80,8 @@ if 'mpPlaten->mMaxPhysicalHeight = 3508' not in s:
       mpPlaten->mSupportedIntents =''')
 p.write_text(s)
 exec(P('../hires.py').read_text())
+exec(P('../reliability.py').read_text())
+
 P('version.cpp').write_text('const char *GIT_BRANCH="v0.4.16", *GIT_COMMIT_HASH="local", *GIT_REVISION_NUMBER="0.4.16", *BUILD_TIME_STAMP=__DATE__;\n')
 files=['version.cpp']+re.findall(r'^    (\w+/\w+\.cpp)$',P('CMakeLists.txt').read_text().split('zeroconf/networkhotplugnotifier.cpp')[-1],re.M)+['zeroconf/mdnspublisher-dnssd.mm','zeroconf/networkhotplugnotifier-macos.mm']
 inc=['-I.','-I../sane-local/include','-I../alternate/sane-backends-1.4.0/include','-I../sane-local/include/libusb-1.0']

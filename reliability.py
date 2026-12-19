@@ -1,0 +1,169 @@
+"""Apply checked AirSane 0.4.16 scan lifecycle patches."""
+from pathlib import Path
+
+
+def replace(path, changes):
+    p = Path(path)
+    source = p.read_text()
+    for old, new in changes:
+        if source.count(old) != 1:
+            raise ValueError(f"{path}: expected exactly one {old!r}")
+        source = source.replace(old, new)
+    p.write_text(source)
+
+
+replace("web/httpserver.cpp", [
+    ("              if (fd >= 0)\n                std::thread", """#ifdef SO_NOSIGPIPE
+              // Ignore disconnected HTTP clients even if a dependency resets SIGPIPE.
+              if (fd >= 0) {
+                const int enabled = 1;
+                if (::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE,
+                                 &enabled, sizeof(enabled)) != 0) {
+                  ::close(fd);
+                  fd = -1;
+                }
+              }
+#endif
+              if (fd >= 0)
+                std::thread"""),
+])
+replace("server/scanner.cpp", [
+    ("""  std::lock_guard<std::mutex> lock(p->mJobsMutex);
+  auto i = p->mJobs.find(uuid);
+  if (i == p->mJobs.end())
+    return false;
+  i->second->cancel();""", """  const auto job = getJob(uuid);
+  if (!job)
+    return false;
+  job->cancel();"""),
+])
+replace("server/scanjob.cpp", [
+    ("#include <atomic>", "#include <atomic>\n#include <mutex>"),
+    ("  WorkerThread mWorkerThread;", """  // Serialize submitters even when the worker finishes before the first wakes.
+  std::mutex mDispatchMutex;
+  std::atomic<bool> mCancelRequested{false};
+  WorkerThread mWorkerThread;
+  void dispatch(WorkerThread::Callable& call) {
+    std::lock_guard<std::mutex> lock(mDispatchMutex);
+    mWorkerThread.executeSynchronously(call);
+  }"""),
+    ("  p->mWorkerThread.executeSynchronously(functionCall);\n  return functionCall.result;", "  p->dispatch(functionCall);\n  return functionCall.result;"),
+    ("  p->mWorkerThread.executeSynchronously(functionCall);\n  return *this;", "  p->dispatch(functionCall);\n  return *this;"),
+    ("""  if (!mpSession) {
+    ok = (openSession() == SANE_STATUS_GOOD);
+    if (ok)
+      mpSession->dump_options();
+  }
+  startSession();""", """  if (!mpSession) {
+    const auto status = openSession();
+    if (status != SANE_STATUS_GOOD) {
+      updateStatus(status);
+      closeSession();
+      return false;
+    }
+    mpSession->dump_options();
+  }
+  if (!isProcessing())
+    return false;
+  startSession();"""),
+    ("""  if (pEncoder)
+      pEncoder->endDocument();
+  mLastActive""", """  if (pEncoder)
+      pEncoder->endDocument();
+  if (mCancelRequested || !os) {
+    mState = mCancelRequested ? canceled : aborted;
+    mStateReason = mCancelRequested ? PWG_JOB_CANCELED_BY_USER : PWG_ERRORS_DETECTED;
+    closeSession();
+  }
+  mLastActive"""),
+    ("""  p->mState = canceled;
+  p->mStateReason = PWG_JOB_CANCELED_BY_USER;
+  p->closeSession();""", """  p->mCancelRequested = true;
+  struct : WorkerThread::Callable {
+    Private* job = nullptr;
+    void onCall() override {
+      job->mState = canceled;
+      job->mStateReason = PWG_JOB_CANCELED_BY_USER;
+      job->closeSession();
+    }
+  } call;
+  call.job = p;
+  p->dispatch(call);"""),
+    ("  return mState == processing;", "  return !mCancelRequested && mState == processing;"),
+    ("  if(!atomicTransition(pending, processing))", "  if(mCancelRequested || !atomicTransition(pending, processing))"),
+    ("""    if (mIntent == "Photo")
+      mColorMode = mpScanner->colorScanModeName();
+    else
+      mColorMode = mpScanner->grayScanModeName();""", """    mColorScan = (mIntent == "Photo");
+    mColorMode = mColorScan ? mpScanner->colorScanModeName() : mpScanner->grayScanModeName();"""),
+])
+
+replace("server/scanjob.cpp", [
+    ("  ok = isProcessing();\n  if (!ok)", """  ok = isProcessing();
+  if (ok) {
+    const auto params = mpSession->parameters();
+    if (!params || params->pixels_per_line <= 0 || params->lines <= 0 ||
+        params->bytes_per_line <= 0) {
+      std::cerr << "Scan backend returned invalid image geometry" << std::endl;
+      updateStatus(SANE_STATUS_IO_ERROR);
+      ok = false;
+    }
+  }
+  if (!ok)"""),
+    ("""    if (isProcessing()) {
+      ++mImagesCompleted;
+      std::clog << "images completed: " << mImagesCompleted << std::endl;
+      updateStatus(status);
+      if (pEncoder->linesLeftInCurrentImage() != pEncoder->height()) {
+        std::cerr << "incomplete or excess scan data" << std::endl;
+        mState = aborted;
+        mStateReason = PWG_ERRORS_DETECTED;
+      }
+    }""", """    if (isProcessing()) {
+      const bool complete = status == SANE_STATUS_EOF && linesWritten > 0 &&
+          pEncoder->linesLeftInCurrentImage() == pEncoder->height();
+      if (!complete) {
+        std::cerr << "Scan transfer failed: backend status " << status
+                  << ", rows received/padded " << linesWritten
+                  << " of " << inputHeight << std::endl;
+        if (status != SANE_STATUS_EOF)
+          updateStatus(status);
+        else
+          updateStatus(SANE_STATUS_IO_ERROR);
+      } else {
+        ++mImagesCompleted;
+        std::clog << "images completed: " << mImagesCompleted << std::endl;
+        updateStatus(status);
+      }
+    }"""),
+])
+
+# SANE can report a successful start and fail its first read (e.g. declining
+# the BJNP session). Prime one row before NextDocument sends HTTP 200.
+replace("server/scanjob.cpp", [
+    ("  std::atomic<bool> mCancelRequested{false};", """  std::atomic<bool> mCancelRequested{false};
+  std::vector<char> mFirstRow;"""),
+    ("      ok = false;\n    }\n  }\n  if (!ok)", """      ok = false;
+    } else {
+      mFirstRow.resize(params->bytes_per_line);
+      const auto status = mpSession->read(mFirstRow).status();
+      if (status != SANE_STATUS_GOOD) {
+        std::cerr << "Scan backend failed before first image row, SANE status "
+                  << status << std::endl;
+        // A valid ticket can still fail when the device declines a session.
+        updateStatus(status == SANE_STATUS_EOF || status == SANE_STATUS_INVAL
+                         ? SANE_STATUS_IO_ERROR : status);
+        ok = false;
+      }
+    }
+  }
+  if (!ok)"""),
+    ("  mpSession.reset();\n}", "  mpSession.reset();\n  mFirstRow.clear();\n}"),
+    ("      status = mpSession->read(buffer).status();", """      if (!mFirstRow.empty()) {
+        buffer.swap(mFirstRow);
+        mFirstRow.clear();
+        status = SANE_STATUS_GOOD;
+      } else {
+        status = mpSession->read(buffer).status();
+      }"""),
+])
