@@ -4,16 +4,33 @@ s=p.read_text()
 a=s.index('  gethostname (my_hostname',s.index('static int\nbjnp_open_tcp'))
 b=s.index('  PDBG (bjnp_dbg\n        (LOG_CRIT, "bjnp_open_tcp: ERROR - Can not connect',a)
 s=s[:a]+'''  /* Only retry a declined request. Never assume a zero session is usable. */
+  int zero_grants = 0, invalid_replies = 0;
   for (int attempt=0; attempt<3; ++attempt)
     {
       device[devno].session_id = 0;
-      bjnp_send_job_details (devno, "Mac", "Local user", "Flatbed or feeder scan");
+      const int reply = bjnp_send_job_details (devno, "Mac", "Local user", "Flatbed or feeder scan");
+      if (reply == 0) ++zero_grants;
+      if (reply == -2) ++invalid_replies;
       if (device[devno].session_id != 0) break;
       if (attempt < 2) usleep (800000);
     }
   if (!device[devno].session_id)
     {
-      fprintf(stderr, "MB5000_NO_SESSION: The printer did not grant a scan session.\\n");
+      if (zero_grants)
+        {
+          bjnp_log_scan_event ("MB5000_NO_SESSION");
+          fprintf(stderr, "MB5000_NO_SESSION: Printer returned session ID zero before TCP (%d of 3 attempts). Close other scan apps and check the printer panel for an active scan.\\n", zero_grants);
+        }
+      else if (invalid_replies)
+        {
+          bjnp_log_scan_event ("MB5000_UNEXPECTED_REPLY");
+          fprintf(stderr, "MB5000_UNEXPECTED_REPLY: No recognized session grant before TCP (%d unexpected replies). Check the selected printer and try again.\\n", invalid_replies);
+        }
+      else
+        {
+          bjnp_log_scan_event ("MB5000_NO_REPLY");
+          fprintf(stderr, "MB5000_NO_REPLY: No BJNP session reply before TCP. Check that the printer is awake and reachable.\\n");
+        }
       return -1;
     }
   /* Budget all connection attempts from one monotonic deadline. */
@@ -55,7 +72,16 @@ s=s[:a]+'''  /* Only retry a declined request. Never assume a zero session is us
       const int interval = BJNP_TCP_CONNECT_INTERVAL;
       poll (NULL, 0, remaining < interval ? remaining : interval);
     }
-  fprintf(stderr, "MB5000_TCP_CONNECT: Scan session granted; TCP connection failed (errno %d).\\n", transport_error);
+  if (transport_error == ETIMEDOUT)
+    {
+      bjnp_log_scan_event ("MB5000_TCP_TIMEOUT");
+      fprintf(stderr, "MB5000_TCP_TIMEOUT: Printer granted a session, but its TCP connection did not open before the deadline.\\n");
+    }
+  else
+    {
+      bjnp_log_scan_event ("MB5000_TCP_CONNECT");
+      fprintf(stderr, "MB5000_TCP_CONNECT: Printer granted a session, but TCP connection failed: %s.\\n", strerror (transport_error));
+    }
   bjnp_finish_job (devno);
   device[devno].session_id = 0;
 ''' +s[b:]
@@ -88,7 +114,28 @@ replace_exact("      bjnp_finish_job (devno);\n      close (device[devno].tcp_so
 # The normal socket connect is blocking, so a firewall could exceed the
 # retry budget. Wait for writability and read SO_ERROR before restoring flags.
 replace_exact("#include <errno.h>\n", "#include <errno.h>\n#include <poll.h>\n#include <time.h>\n")
-replace_exact("static int\nbjnp_open_tcp (int devno)", """/* begin bounded BJNP connector */
+replace_exact("static int\nbjnp_open_tcp (int devno)", """#ifdef __APPLE__
+#include <os/log.h>
+#include <pthread.h>
+static os_log_t bjnp_scan_log;
+static pthread_once_t bjnp_scan_log_once = PTHREAD_ONCE_INIT;
+static void bjnp_init_scan_log (void)
+{
+  bjnp_scan_log = os_log_create ("local.canon.mb5000.airscan", "scan-diagnostics");
+}
+#endif
+
+static void bjnp_log_scan_event (const char *code)
+{
+#ifdef __APPLE__
+  pthread_once (&bjnp_scan_log_once, bjnp_init_scan_log);
+  os_log_error (bjnp_scan_log, "%{public}s", code);
+#else
+  (void) code;
+#endif
+}
+
+/* begin bounded BJNP connector */
 static int64_t
 bjnp_monotonic_ms (void)
 {
@@ -146,4 +193,11 @@ bjnp_connect_by (int fd, const struct sockaddr *address, socklen_t size,
 static int
 bjnp_open_tcp (int devno)""")
 
+# A received zero session is different from silence or an unexpected reply.
+replace_exact("static void\nbjnp_send_job_details (int devno", "static int\nbjnp_send_job_details (int devno")
+replace_exact("      device[devno].session_id = ntohs (resp->session_id);\n    }\n}\n",
+              "      device[devno].session_id = ntohs (resp->session_id);\n"
+              "      return device[devno].session_id != 0;\n"
+              "    }\n"
+              "  return resp_len > 0 ? -2 : -1;\n}\n")
 p.write_text(s)

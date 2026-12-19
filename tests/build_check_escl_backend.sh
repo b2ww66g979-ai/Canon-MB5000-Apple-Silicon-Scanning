@@ -15,6 +15,9 @@ cp "$src/tools/check-build.sh" "$scratch/tools/"
 cd "$scratch"
 python3 - <<'PY'
 from pathlib import Path
+import os
+port = int(os.environ.get("CANON_TEST_PORT", "28779"))
+assert 1024 <= port <= 65535
 p = Path("rebuild.sh")
 s = p.read_text()
 a = "BACKENDS=pixma PRELOADABLE_BACKENDS=pixma"
@@ -23,14 +26,14 @@ p.write_text(s.replace(a, "BACKENDS=test PRELOADABLE_BACKENDS=test"))
 p = Path("airbuild.py")
 s = p.read_text()
 assert s.count("pixma:MB5000") == 1 and s.count("  waitForNetwork();") == 1
-p.write_text(s.replace("pixma:MB5000", "test:").replace(":18612", ":28779")
+p.write_text(s.replace("pixma:MB5000", "test:").replace(":18612", f":{port}")
              .replace("  waitForNetwork();", ""))
 PY
 # Test build only: open a deterministic window after priming, before encoding.
 cat >> reliability.py <<'PYTEST'
 replace("server/server.cpp", [
     ('#include <functional>', '#include <functional>\n#include <thread>\n#include <chrono>'),
-    ('        if (job->beginTransfer()) {', """        if (job->beginTransfer()) {
+    ('        if (job->beginTransfer(&timing)) {', """        if (job->beginTransfer(&timing)) {
           std::clog << "TEST_PRIMED" << std::endl;
           std::this_thread::sleep_for(std::chrono::milliseconds(1200));"""),
 ])

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import socket
 import signal
+import re
 import struct
 import subprocess
 import sys
@@ -21,7 +22,7 @@ symbols = {line.split()[-1] for line in subprocess.check_output(
     ["nm", str(binary)], text=True).splitlines() if line.split()}
 if "_sane_test_init" not in symbols or "_sane_pixma_init" in symbols:
     raise SystemExit("Refusing to run: need a test-only SANE build")
-port = 28779
+port = int(os.environ.get('CANON_TEST_PORT', '28779'))
 base = f"http://127.0.0.1:{port}"
 
 # Refuse to run if the test socket has already been assigned.
@@ -144,6 +145,8 @@ def run(status, expected_status, expected_job):
                 try:
                     with call(path + "/NextDocument") as response:
                         assert response.status == expected_status
+                        timing = response.getheader("Server-Timing")
+                        assert re.fullmatch(r"sane-open;dur=\d+,\s*sane-start;dur=\d+,\s*sane-first-row;dur=\d+", timing), timing
                         check.verify_png(response.read())
                 except HTTPError as error:
                     assert expected_status != 200 and error.code == expected_status

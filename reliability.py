@@ -38,7 +38,19 @@ replace("server/scanner.cpp", [
   job->cancel();"""),
 ])
 replace("server/scanjob.cpp", [
-    ("#include <atomic>", "#include <atomic>\n#include <mutex>"),
+    ("#include <atomic>", """#include <atomic>
+#include <mutex>
+#ifdef __APPLE__
+#include <os/log.h>
+#endif
+static void logScanDiagnostic(const char* code) {
+#ifdef __APPLE__
+  static const auto logger = os_log_create("local.canon.mb5000.airscan", "scan-diagnostics");
+  os_log_error(logger, "%{public}s", code);
+#else
+  (void)code;
+#endif
+}"""),
     ("  WorkerThread mWorkerThread;", """  // Serialize submitters even when the worker finishes before the first wakes.
   std::mutex mDispatchMutex;
   std::atomic<bool> mCancelRequested{false};
@@ -82,7 +94,8 @@ replace("server/scanjob.cpp", [
   p->closeSession();""", """  // AirScan clients DELETE completed jobs as cleanup; keep their final result.
   if (p->isFinished())
     return *this;
-  p->mCancelRequested = true;
+  if (!p->mCancelRequested.exchange(true))
+    logScanDiagnostic("MB5000_SCAN_CANCELED");
   struct : WorkerThread::Callable {
     Private* job = nullptr;
     void onCall() override {
@@ -155,8 +168,15 @@ replace("server/scanjob.cpp", [
       mFirstRow.resize(params->bytes_per_line);
       const auto status = mpSession->read(mFirstRow).status();
       if (status != SANE_STATUS_GOOD) {
-        std::cerr << "Scan backend failed before first image row, SANE status "
-                  << status << std::endl;
+        if (mCancelRequested || status == SANE_STATUS_CANCELLED) {
+          if (!mCancelRequested)
+            logScanDiagnostic("MB5000_SCAN_CANCELED");
+          std::cerr << "MB5000_SCAN_CANCELED: Scan was canceled before delivering its first image row." << std::endl;
+        } else {
+          logScanDiagnostic("MB5000_SCAN_UNAVAILABLE");
+          std::cerr << "MB5000_SCAN_UNAVAILABLE: Scanner backend returned ["
+                    << status << "] before delivering its first image row." << std::endl;
+        }
         // A valid ticket can still fail when the device declines a session.
         updateStatus(status == SANE_STATUS_EOF || status == SANE_STATUS_INVAL
                          ? SANE_STATUS_IO_ERROR : status);
@@ -262,4 +282,51 @@ ScanJob::isCancellationRequested() const
 
 ScanJob::State
 ScanJob::state() const"""),
+])
+
+# Measure backend setup separately from the first successful image-row read.
+# These non-overlapping SANE calls still combine physical motion and network
+# I/O as applicable; no names, addresses, scan settings or images are exposed.
+replace("server/scanjob.h", [
+    ("  bool beginTransfer();", "  bool beginTransfer(std::string* timing = nullptr);"),
+])
+replace("server/scanjob.cpp", [
+    ("#include <mutex>", "#include <mutex>\n#include <chrono>"),
+    ("  bool beginTransfer();", "  bool beginTransfer(std::string& timing);"),
+    ("ScanJob::beginTransfer()", "ScanJob::beginTransfer(std::string* timing)"),
+    ("      result = p->beginTransfer();", "      result = p->beginTransfer(durations);"),
+    ("    bool result = false;\n    Private* p = nullptr;\n  } functionCall;", "    bool result = false;\n    std::string durations;\n    Private* p = nullptr;\n  } functionCall;"),
+    ("  return functionCall.result;\n}\n\nbool\nScanJob::Private::beginTransfer()", """  if (timing)
+    *timing = functionCall.durations;
+  return functionCall.result;
+}
+
+bool
+ScanJob::Private::beginTransfer(std::string& timing)"""),
+    ("  bool ok = true;\n  if (!mpSession)", """  const auto clock = std::chrono::steady_clock::now;
+  const auto ms = [](auto elapsed) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+  };
+  const auto opening = clock();
+  bool ok = true;
+  if (!mpSession)"""),
+    ("  startSession();\n  ok = isProcessing();", """  const auto opened = clock();
+  startSession();
+  const auto started = clock();
+  ok = isProcessing();"""),
+    ("      const auto status = mpSession->read(mFirstRow).status();", """      const auto status = mpSession->read(mFirstRow).status();
+      if (status == SANE_STATUS_GOOD) {
+        const auto firstRow = clock();
+        timing = "sane-open;dur=" + std::to_string(ms(opened - opening))
+            + ", sane-start;dur=" + std::to_string(ms(started - opened))
+            + ", sane-first-row;dur=" + std::to_string(ms(firstRow - started));
+      }"""),
+])
+replace("server/server.cpp", [
+    ("        if (job->beginTransfer()) {", "        std::string timing;\n        if (job->beginTransfer(&timing)) {"),
+    ("            response.setHeader(HttpServer::HTTP_HEADER_TRANSFER_ENCODING, \"chunked\");\n            return response.send();",
+     """            response.setHeader(HttpServer::HTTP_HEADER_TRANSFER_ENCODING, "chunked");
+            if (!timing.empty())
+              response.setHeader("Server-Timing", timing);
+            return response.send();"""),
 ])

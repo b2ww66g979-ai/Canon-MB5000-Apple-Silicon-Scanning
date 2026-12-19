@@ -3,6 +3,7 @@ import contextlib
 import http.server
 import importlib.util
 import io
+import json
 from pathlib import Path
 import struct
 import sys
@@ -38,6 +39,7 @@ class ScanCheckTests(unittest.TestCase):
         self.state = "Idle"
         self.data = rgb_png()
         self.document_status = 200
+        self.server_timings = ""
         self.location = JOB
         case = self
 
@@ -58,7 +60,8 @@ class ScanCheckTests(unittest.TestCase):
                 if self.path == "/eSCL/ScannerStatus":
                     self.answer(200, f"<ScannerStatus><State>{case.state}</State></ScannerStatus>".encode())
                 elif self.path == JOB + "/NextDocument":
-                    self.answer(case.document_status, case.data if case.document_status == 200 else b"")
+                    self.answer(case.document_status, case.data if case.document_status == 200 else b"",
+                                {"Server-Timing": case.server_timings})
                 else:
                     self.answer(404)
 
@@ -100,6 +103,44 @@ class ScanCheckTests(unittest.TestCase):
             ("GET", "/eSCL/ScannerStatus"), ("POST", "/eSCL/ScanJobs"),
             ("GET", JOB + "/NextDocument"), ("DELETE", JOB)
         ])
+
+    def test_timing_json_reports_distinct_nonnegative_client_phases(self):
+        code, out, err = self.cli("--timing-json")
+        self.assertEqual((0, ""), (code, err))
+        report = json.loads(out)
+        self.assertEqual((60, 60, 300), (report["width"], report["height"], report["dpi_requested"]))
+        self.assertEqual(len(self.data), report["bytes"])
+        self.assertEqual([0.2, 0.2], report["region_inches"])
+        phases = report["seconds"]
+        self.assertEqual(
+            {"status_check", "create_job", "wait_for_headers", "headers_to_first_body_byte",
+             "transfer_after_first_body_byte", "verification", "cleanup", "total"}, set(phases)
+        )
+        self.assertTrue(all(v >= 0 for v in phases.values()))
+        self.assertGreaterEqual(phases["total"] + 0.00001, sum(v for k, v in phases.items() if k != "total"))
+        self.assertIn("can overlap", report["note"])
+        self.assertEqual(("DELETE", JOB), self.requests[-1])
+
+    def test_preserves_exact_backend_intervals(self):
+        self.server_timings = "sane-open;dur=3, sane-start;dur=95, sane-first-row;dur=329, unknown;dur=8"
+        code, out, err = self.cli("--timing-json")
+        self.assertEqual((0, ""), (code, err))
+        self.assertEqual({"sane-open": 3, "sane-start": 95, "sane-first-row": 329},
+                         json.loads(out)["backend_milliseconds"])
+
+    def test_opt_in_temp_write_phase(self):
+        code, out, err = self.cli("--timing-json", "--benchmark-write")
+        self.assertEqual((0, ""), (code, err))
+        self.assertGreaterEqual(json.loads(out)["seconds"]["temporary_write_and_fsync"], 0)
+
+    def test_4x6_requests_the_right_geometry_at_1200(self):
+        self.document_status = 503
+        code, out, err = self.cli("--dpi", "1200", "--photo-4x6", "--timing-json")
+        self.assertEqual((1, ""), (code, out))
+        root = ET.fromstring(self.ticket)
+        for name, value in {"Width": "1200", "Height": "1800", "XResolution": "1200", "YResolution": "1200"}.items():
+            self.assertEqual(root.findtext(".//{*}" + name), value)
+        self.assertEqual(("DELETE", JOB), self.requests[-1])
 
     def test_unavailable_has_message_and_cancels(self):
         self.document_status = 503

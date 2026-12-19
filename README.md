@@ -78,6 +78,31 @@ and the next 1200 dpi crop succeeded without another restart. This single
 test does not establish that the intermittent session refusal is fixed.
 This tool does not power-cycle the printer.
 
+### Diagnosing and timing optical scans
+
+* `python3 tools/scan-diagnose.py` reads local status and recent macOS
+  diagnostic codes without moving the scanner. `--json` gives the same
+  information to other local tools. Image Capture may still show Apple's
+  generic error; the diagnostic command reports the actual recorded stage
+  (no reply, refused session, grant followed by TCP failure, or cancellation).
+  Logs contain fixed reason codes, not scan contents or device addresses.
+* `python3 tools/scan-check.py --dpi 1200 --timing-json --benchmark-write`
+  times a tiny native-resolution crop and, if requested, the local temporary
+  file write. Add `--photo-4x6` for a standard photo-sized region; it can take
+  several minutes. The command
+  leaves no scan file behind. Scanner motion, Wi-Fi and encoding overlap;
+  the reported intervals are client observations, not separate hardware
+  clocks. The temporary write does not include Image Capture export.
+
+On one physical MB5060 over Wi-Fi, a nominal 4×6 inch, optical 1200 dpi
+RGB PNG took 5m 24s: 14.2s before the first image byte and 309.4s for the
+rest of the scan/transfer/encoding pipeline. Verifying the PNG took 0.22s;
+writing and syncing the resulting 44.6 MB file took 0.02s. The bridge
+spent most of a sampled interval waiting for Canon scan data. This is
+one setup, not a benchmark of maximum Wi-Fi bandwidth or a split between
+motor and Wi-Fi. Newer builds additionally report the durations of opening
+SANE, starting the scan and waiting for its first image row.
+
 ### Offline BJNP checks
 
 Run `python3 tests/check_bjnp_patch.py sane.tar.gz` against the unmodified SANE
