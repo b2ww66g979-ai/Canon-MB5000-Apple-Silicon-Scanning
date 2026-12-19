@@ -16,25 +16,46 @@ s=s[:a]+'''  /* Only retry a declined request. Never assume a zero session is us
       fprintf(stderr, "MB5000_NO_SESSION: The printer did not grant a scan session.\\n");
       return -1;
     }
-  /* On Darwin connect() on a previously refused socket may return EISCONN.
-     Always retry with a new descriptor, and close the granted job on failure. */
-  while (connect_timeout > 0)
+  /* Budget all connection attempts from one monotonic deadline. */
+  const int64_t started = bjnp_monotonic_ms ();
+  const int64_t deadline = started < 0 ? -1 : started + connect_timeout;
+  int transport_error = EIO;
+  while (deadline >= 0)
     {
+      const int64_t now = bjnp_monotonic_ms ();
+      if (now < 0 || now >= deadline)
+        {
+          transport_error = now < 0 ? EIO : ETIMEDOUT;
+          break;
+        }
       sock = socket (get_protocol_family (addr), SOCK_STREAM, 0);
-      if (sock < 0) break;
+      if (sock < 0)
+        {
+          transport_error = errno;
+          break;
+        }
       val=1;
       setsockopt (sock, SOL_SOCKET, SO_REUSEADDR, &val, sizeof (val));
       setsockopt (sock, IPPROTO_TCP, TCP_NODELAY, &val, sizeof (val));
       fcntl (sock, F_SETFD, FD_CLOEXEC);
-      if (connect (sock, &(addr->addr), sa_size(addr)) == 0)
+      if (bjnp_connect_by (sock, &(addr->addr), sa_size(addr), deadline) == 0)
         {
           device[devno].tcp_socket = sock;
           return 0;
         }
+      transport_error = errno;
       close (sock);
-      usleep (BJNP_TCP_CONNECT_INTERVAL * BJNP_USLEEP_MS);
-      connect_timeout -= BJNP_TCP_CONNECT_INTERVAL;
+      if (transport_error != ECONNREFUSED)
+        break;
+      /* Some devices briefly refuse TCP after granting the UDP session. */
+      const int64_t after = bjnp_monotonic_ms ();
+      if (after < 0 || after >= deadline)
+        break;
+      const int remaining = (int) (deadline - after);
+      const int interval = BJNP_TCP_CONNECT_INTERVAL;
+      poll (NULL, 0, remaining < interval ? remaining : interval);
     }
+  fprintf(stderr, "MB5000_TCP_CONNECT: Scan session granted; TCP connection failed (errno %d).\\n", transport_error);
   bjnp_finish_job (devno);
   device[devno].session_id = 0;
 ''' +s[b:]
@@ -64,4 +85,65 @@ replace_exact("&& (errno == EINTR) && (attempt++ < BJNP_MAX_SELECT_ATTEMPTS)\n"
 replace_exact("      bjnp_finish_job (devno);\n      close (device[devno].tcp_socket);",
               "      bjnp_finish_job (devno);\n      device[devno].session_id = 0;\n"
               "      close (device[devno].tcp_socket);")
+# The normal socket connect is blocking, so a firewall could exceed the
+# retry budget. Wait for writability and read SO_ERROR before restoring flags.
+replace_exact("#include <errno.h>\n", "#include <errno.h>\n#include <poll.h>\n#include <time.h>\n")
+replace_exact("static int\nbjnp_open_tcp (int devno)", """/* begin bounded BJNP connector */
+static int64_t
+bjnp_monotonic_ms (void)
+{
+  struct timespec now;
+  if (clock_gettime (CLOCK_MONOTONIC, &now) != 0)
+    return -1;
+  return (int64_t) now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int
+bjnp_connect_by (int fd, const struct sockaddr *address, socklen_t size,
+                 int64_t deadline)
+{
+  const int flags = fcntl (fd, F_GETFL, 0);
+  if (flags < 0 || fcntl (fd, F_SETFL, flags | O_NONBLOCK) < 0)
+    return -1;
+  if (connect (fd, address, size) < 0)
+    {
+      if (errno != EINPROGRESS && errno != EINTR)
+        return -1;
+      for (;;)
+        {
+          const int64_t now = bjnp_monotonic_ms ();
+          if (now < 0 || now >= deadline)
+            {
+              errno = now < 0 ? EIO : ETIMEDOUT;
+              return -1;
+            }
+          struct pollfd pending = { fd, POLLOUT, 0 };
+          int result = poll (&pending, 1, (int) (deadline - now));
+          if (result < 0 && errno == EINTR)
+            continue;
+          if (result <= 0)
+            {
+              if (result == 0)
+                errno = ETIMEDOUT;
+              return -1;
+            }
+          int status = 0;
+          socklen_t length = sizeof (status);
+          if (getsockopt (fd, SOL_SOCKET, SO_ERROR, &status, &length) != 0)
+            return -1;
+          if (status != 0)
+            {
+              errno = status;
+              return -1;
+            }
+          break;
+        }
+    }
+  return fcntl (fd, F_SETFL, flags);
+}
+/* end bounded BJNP connector */
+
+static int
+bjnp_open_tcp (int devno)""")
+
 p.write_text(s)

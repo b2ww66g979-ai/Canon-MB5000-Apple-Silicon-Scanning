@@ -88,6 +88,11 @@ The timing fix matters for non-whole-second values; it does not change the
 default 10-second timeout or prove why a physical scanner sometimes refuses a
 session.
 
+Run `python3 tests/check_bjnp_connect.py sane.tar.gz` to check the bounded
+TCP handshake using loopback and deterministic timeout/refusal cases.
+This timeout applies only **after** the printer grants a BJNP session; it
+does not bypass a printer that returns session ID zero.
+
 ### Offline eSCL cancellation check
 
 `bash tests/build_check_escl_backend.sh` uses the same source archives as
