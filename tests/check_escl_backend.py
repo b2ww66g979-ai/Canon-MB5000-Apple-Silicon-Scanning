@@ -87,6 +87,31 @@ def disconnect_and_retry(config, proc, after_headers):
           "– same process, next scan: complete PNG")
 
 
+def two_clients(config):
+    first, second = [check.start(60, 150) for _ in range(2)]
+    assert first != second
+
+    def get(job):
+        try:
+            with call(job + "/NextDocument") as response:
+                assert response.status == 200
+                check.verify_png(response.read())
+                return response.status
+        except HTTPError as error:
+            return error.code
+
+    with (config / "log").open() as observer, concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        observer.seek(0, 2)
+        scanning = pool.submit(get, first)
+        wait_for_primed(observer)
+        assert pool.submit(get, second).result(timeout=5) == 503
+        assert scanning.result(timeout=5) == 200
+    assert job_state(first) == ("Completed", "1")
+    assert job_state(second) == ("Aborted", "0")
+    check.idle()
+    print("overlapping clients: second got 503, first completed, daemon idle")
+
+
 def run(status, expected_status, expected_job):
     with TemporaryDirectory(prefix="canon-escl-test-") as temp:
         config = Path(temp)
@@ -152,6 +177,7 @@ def run(status, expected_status, expected_job):
                     print("cancel after priming: 409/0, next scan: complete PNG")
                     for after_headers in (False, True):
                         disconnect_and_retry(config, proc, after_headers)
+                    two_clients(config)
                 pending = check.start(60, 150)
                 assert job_state(pending) == ("Pending", "0"), job_state(pending)
                 with call(pending, "DELETE"):
