@@ -117,6 +117,12 @@ reports the actual final state and image count.
 
 ### Alternate Wi-Fi path: WS-Scan (WSD)
 
+If a WSD job request or its cancellation cannot be confirmed, the bridge
+checks the scanner's own WSD status before allowing another scan. If
+the scanner is busy or unreachable it waits instead of stacking requests.
+The recovery check was exercised with a live MB5060 status reply and a
+decoded 600 dpi crop; ambiguous replies were simulated offline.
+
 The physical MB5060 advertises a separate WSD scanner service. On one tested
 printer, WSD continued to work while Image Capture's Canon driver and the
 BJNP backend could not start a scan. [Canon documents WSD scan in the MB5000

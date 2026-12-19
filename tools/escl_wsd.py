@@ -133,6 +133,12 @@ class WSD:
         finally:
             job.cancel_done.set()
 
+    def scanner_is_idle(self):
+        def fill(request):
+            sc(sc(request, "RequestedElements"), "Name", "sca:ScannerStatus")
+        response, _ = self.transport(self.ep, "GetScannerElements", fill, 3)
+        return response.findtext(f".//{{{SCAN}}}ScannerState") == "Idle"
+
     def image(self, job):
         st = job.ticket
         # eSCL units are 1/300 in; WS-Scan uses 1/1000 in.
@@ -196,7 +202,30 @@ class Bridge(http.server.ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.job = None
         self.terminal = []
+        self.recovery_required = False
+        self.probe_active = False
+        self.next_probe = 0.0
         super().__init__(("127.0.0.1", port), Handler)
+
+    def check_recovery(self):
+        """After an uncertain remote job, verify Idle before accepting a new one."""
+        with self.lock:
+            if (not self.recovery_required or self.probe_active or
+                    time.monotonic() < self.next_probe):
+                return
+            self.probe_active = True
+        idle = False
+        try:
+            idle = self.wsd.scanner_is_idle()
+        except (OSError, ValueError, ET.ParseError, HTTPException):
+            pass
+        finally:
+            with self.lock:
+                self.probe_active = False
+                self.next_probe = time.monotonic() + 1
+                if idle:
+                    self.recovery_required = False
+
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -243,10 +272,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == ROOT + "/ScannerCapabilities":
             return self.answer(200, caps().encode(), "text/xml")
         if self.path == ROOT + "/ScannerStatus":
+            self.server.check_recovery()
             with self.server.lock:
                 self.expire()
                 job = self.server.job
-                state = "Processing" if job else "Idle"
+                state = "Processing" if job or self.server.recovery_required else "Idle"
                 jobs = [(uid, created, status) for uid, created, status, _ in self.server.terminal]
                 if job:
                     jobs.insert(0, (job.uid, job.created, "Processing" if job.running else "Pending"))
@@ -285,6 +315,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if job.cancelled:
                             result = None
                         self.remember(job, "Completed" if result else ("Canceled" if job.cancel_ok and job.cancelled else "Aborted"))
+                        if result is None and not job.cancel_ok:
+                            # Create/retrieve can fail after firmware accepted the job;
+                            # don't send a new scan until the physical device is idle.
+                            self.server.recovery_required = True
+                            self.server.next_probe = 0.0
                         self.server.job = None
                         break
                 waiting.wait()
@@ -309,9 +344,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             st = settings(payload)
         except (OSError, ValueError, ET.ParseError, TypeError):
             return self.answer(400)
+        self.server.check_recovery()
         with self.server.lock:
             self.expire()
-            if self.server.job:
+            if self.server.job or self.server.recovery_required:
                 return self.answer(503)
             jid = str(uuid4())
             self.server.job = Job(jid, st)

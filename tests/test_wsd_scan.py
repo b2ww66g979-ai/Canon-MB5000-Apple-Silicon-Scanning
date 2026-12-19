@@ -40,6 +40,7 @@ class Scan(unittest.TestCase):
         self.assertEqual([c[0] for c in self.calls], ["CreateScanJob", "RetrieveImage", "CancelJob"])
         self.assertEqual(self.calls[-1][1].findtext("{*}JobId"), "17")
 
+    @unittest.skipUnless(Path("/usr/bin/sips").exists(), "real Apple ImageIO check requires macOS")
     def test_small_decodable_attachment_completes(self):
         # Generate a non-camera fixture and force the same real system decode.
         with TemporaryDirectory() as path:

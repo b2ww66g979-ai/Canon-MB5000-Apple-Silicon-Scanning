@@ -85,6 +85,54 @@ class Test(unittest.TestCase):
         self.assertEqual(("CancelJob", "42"), (action, req.findtext(f"{{{SCAN}}}JobId")))
         self.assertIn(b"Idle", self.call("GET", "/eSCL/ScannerStatus")[2])
 
+    def test_unacknowledged_cancel_waits_for_physical_idle(self):
+        actual_state = "Processing"
+        self.transport.fail = True
+        real = self.transport
+
+        def transport(*args):
+            response, attachments = real(*args)
+            if args[1] == "CancelJob":
+                raise OSError("cancel reply did not arrive")
+            if args[1] == "GetScannerElements":
+                if actual_state == "Unreachable":
+                    raise OSError("status unavailable")
+                sc(sc(response, "ScannerStatus"), "ScannerState", actual_state)
+            return response, attachments
+
+        self.wsd.transport = transport
+        job = self.new()
+        self.assertEqual(503, self.call("GET", job + "/NextDocument")[0])
+        self.assertEqual(503, self.call("POST", "/eSCL/ScanJobs", TICKET)[0])
+        self.assertIn(b">Processing<", self.call("GET", "/eSCL/ScannerStatus")[2])
+        actual_state = "Unreachable"
+        with self.server.lock:
+            self.server.next_probe = 0.0
+        self.assertEqual(503, self.call("POST", "/eSCL/ScanJobs", TICKET)[0])
+        actual_state = "Idle"
+        self.transport.fail = False
+        with self.server.lock:
+            self.server.next_probe = 0.0
+        fresh = self.new()
+        self.assertEqual(200, self.call("GET", fresh + "/NextDocument")[0])
+        self.assertEqual(2, sum(a == "CreateScanJob" for a, _ in real.calls))
+        self.assertEqual(1, sum(a == "CancelJob" for a, _ in real.calls))
+
+    def test_lost_create_reply_recovers_without_guessing_a_job_id(self):
+        real = self.transport
+        def transport(*args):
+            response, attachments = real(*args)
+            if args[1] == "CreateScanJob":
+                raise OSError("create reply did not arrive")
+            if args[1] == "GetScannerElements":
+                sc(sc(response, "ScannerStatus"), "ScannerState", "Idle")
+            return response, attachments
+        self.wsd.transport = transport
+        first = self.new()
+        self.assertEqual(503, self.call("GET", first + "/NextDocument")[0])
+        self.assertIn(b">Idle<", self.call("GET", "/eSCL/ScannerStatus")[2])
+        self.assertEqual(["CreateScanJob", "GetScannerElements"], [a for a, _ in real.calls])
+
     def test_delete_pending_job_makes_no_wsd_calls(self):
         path = self.new()
         self.assertEqual(204, self.call("DELETE", path)[0])
