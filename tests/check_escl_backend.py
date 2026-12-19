@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import socket
 import signal
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -43,6 +44,47 @@ def job_state(path):
         if job.findtext("{*}JobUri") == path:
             return job.findtext("{*}JobState"), job.findtext("{*}ImagesCompleted")
     raise AssertionError(f"No status for test job {path}")
+
+
+def wait_for_primed(log):
+    for _ in range(150):
+        if "TEST_PRIMED" in log.read():
+            return
+        time.sleep(0.015)
+    raise AssertionError("The offline scanner never reached the encode gate")
+
+
+def disconnect_and_retry(config, proc, after_headers):
+    with (config / "log").open() as observer:
+        observer.seek(0, 2)
+        job = check.start(700, 150)
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+            conn.sendall(f"GET {job}/NextDocument HTTP/1.1\r\n"
+                         f"Host: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
+            wait_for_primed(observer)
+            if after_headers:
+                with conn.makefile("rb") as response:
+                    assert response.readline() == b"HTTP/1.1 200 OK\r\n"
+            # Abort only our own legitimate local test request, not the server.
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    for _ in range(90):
+        assert proc.poll() is None
+        try:
+            check.idle()
+            break
+        except ValueError:
+            time.sleep(0.1)
+    else:
+        raise AssertionError("Client disconnect left the scanner busy")
+    retry = check.start(60, 150)
+    with call(retry + "/NextDocument") as response:
+        assert response.status == 200
+        check.verify_png(response.read())
+    assert job_state(retry) == ("Completed", "1")
+    check.cancel(retry)
+    assert job_state(retry) == ("Completed", "1")
+    print("stream disconnected", "after headers" if after_headers else "before headers",
+          "– same process, next scan: complete PNG")
 
 
 def run(status, expected_status, expected_job):
@@ -97,12 +139,7 @@ def run(status, expected_status, expected_job):
                                 return error.code, len(error.read())
                         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                             pending_read = pool.submit(read_next)
-                            for _ in range(150):
-                                if "TEST_PRIMED" in observer.read():
-                                    break
-                                time.sleep(0.015)
-                            else:
-                                raise AssertionError("The offline scanner never reached the encode gate")
+                            wait_for_primed(observer)
                             with call(active, "DELETE"):
                                 pass
                             assert pending_read.result(timeout=5) == (409, 0)
@@ -113,6 +150,8 @@ def run(status, expected_status, expected_job):
                         check.verify_png(response.read())
                     assert job_state(retry) == ("Completed", "1")
                     print("cancel after priming: 409/0, next scan: complete PNG")
+                    for after_headers in (False, True):
+                        disconnect_and_retry(config, proc, after_headers)
                 pending = check.start(60, 150)
                 assert job_state(pending) == ("Pending", "0"), job_state(pending)
                 with call(pending, "DELETE"):

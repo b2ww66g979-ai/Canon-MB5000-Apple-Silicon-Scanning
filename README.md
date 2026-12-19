@@ -100,7 +100,9 @@ the regular build, but compiles SANE's test backend instead of Canon's.
 It binds only a spare loopback port and does not contact a printer or
 announce a Bonjour service. It cancels a job after SANE has primed a row,
 but before the encoder writes, and checks for HTTP 409 with no bytes and
-a successful next scan. The production bridge does not add that test
+a successful next scan. The same check disconnects a test client both
+before and after HTTP response headers and verifies the same daemon
+can deliver a new scan. The production bridge does not add that test
 delay. On the physical MB5060, a 1200 dpi cancellation during startup
 returned 409 with no image, showed Canceled (0 images), and the next 1200 dpi
 PNG verified without restarting the printer. That test used a temporary
