@@ -21,4 +21,4 @@ for folder in jpeg-10 libusb-1.0.30 libpng-1.6.59; do
 done
 bash rebuild.sh
 python3 airbuild.py
-otool -L airsaned
+bash tools/check-build.sh airsaned

@@ -48,3 +48,23 @@ With an MB5060 over Wi-Fi and Image Capture on an Apple-silicon MacBook Air:
 These checks cover this flatbed workflow. The ADF and the MacBook Neo were
 not retested for this revision. This is the AirScan bridge, not Canon's
 proprietary ICA driver or a way to reboot the printer remotely.
+
+### Quick verification without saving a scan
+
+- `python3 tools/scan-check.py --status` reads the local bridge status without
+  moving the scan head. **Idle is not proof that a physical scan will work.**
+- `python3 tools/scan-check.py` performs one small 300 dpi corner scan and
+  verifies the PNG pixels, dimensions, and checksums in memory. It saves no
+  image, does not open Photos, and cancels only its own job for cleanup. Run
+  it only when nobody else is using the scanner.
+- `python3 -m unittest discover -s tests` tests the image checker without
+  requiring a scanner.
+- `bash tools/check-build.sh ./airsaned` also runs at the end of the source
+  build. It checks the architecture, system-only linkage, and absence of
+  runtime imports that broke compatibility in earlier builds. It is not a
+  substitute for testing on another macOS version.
+
+If the Mac can see the printer but the scan check reports that the device
+was unavailable, there may be a printer-side session problem. A host-side
+restart alone did not resolve one reproduced instance; restarting the
+printer with its own power button did. This tool does not power-cycle it.

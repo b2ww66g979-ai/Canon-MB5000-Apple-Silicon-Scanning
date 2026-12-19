@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Check the locally installed MB5000 bridge without saving scanned images."""
+import argparse
+import re
+import struct
+import sys
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+import zlib
+
+BASE = "http://127.0.0.1:18612"
+# Do not send a local scanner request through a user's configured web proxy.
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_CROP_BYTES = 2 * 1024 * 1024
+JOB_PATH = re.compile(r"/eSCL/ScanJobs/[0-9a-fA-F-]{36}")
+
+
+def call(path, method="GET", data=None, timeout=40):
+    request = urllib.request.Request(BASE + path, data, method=method)
+    if data is not None:
+        request.add_header("Content-Type", "text/xml")
+    return HTTP.open(request, timeout=timeout)
+
+
+def status():
+    with call("/eSCL/ScannerStatus", timeout=4) as response:
+        return ET.fromstring(response.read(512 * 1024))
+
+
+def idle():
+    if status().findtext(".//{*}State") != "Idle":
+        raise ValueError("Scanner is busy; no new test job was started")
+
+
+def start(size, dpi):
+    ticket = f"""<scan:ScanSettings xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm"
+xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03">
+<pwg:Version>2.0</pwg:Version><scan:Intent>Photo</scan:Intent>
+<pwg:ScanRegions><pwg:ScanRegion>
+<pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>
+<pwg:Height>{size}</pwg:Height><pwg:Width>{size}</pwg:Width>
+<pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset>
+</pwg:ScanRegion></pwg:ScanRegions>
+<pwg:InputSource>Platen</pwg:InputSource><scan:ColorMode>RGB24</scan:ColorMode>
+<scan:XResolution>{dpi}</scan:XResolution><scan:YResolution>{dpi}</scan:YResolution>
+<pwg:DocumentFormat>image/png</pwg:DocumentFormat>
+</scan:ScanSettings>"""
+    idle()
+    with call("/eSCL/ScanJobs", "POST", ticket.encode(), 8) as response:
+        path = response.headers.get("Location", "")
+        if response.status != 201 or not JOB_PATH.fullmatch(path):
+            raise ValueError("Missing or unexpected scan job location")
+        return path
+
+
+def cancel(path):
+    with call(path, "DELETE", timeout=15):
+        pass
+
+
+
+def verify_png(data):
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("No PNG image returned")
+    at, info, compressed = 8, None, bytearray()
+    while at + 12 <= len(data):
+        length, = struct.unpack_from(">I", data, at)
+        end = at + 12 + length
+        if end > len(data):
+            break
+        tag = data[at + 4:at + 8]
+        payload = data[at + 8:end - 4]
+        crc, = struct.unpack_from(">I", data, end - 4)
+        if zlib.crc32(payload, zlib.crc32(tag)) != crc:
+            raise ValueError("PNG has a bad chunk checksum")
+        if tag == b"IHDR" and at == 8 and length == 13:
+            info = struct.unpack(">IIBBBBB", payload)
+        elif tag == b"IDAT":
+            compressed.extend(payload)
+        elif tag == b"IEND" and length == 0 and end == len(data) and info and compressed:
+            w, h, depth, colour, comp, filt, interlace = info
+            if not (0 < w <= 128 and 0 < h <= 128 and
+                    (depth, colour, comp, filt, interlace) == (8, 2, 0, 0, 0)):
+                raise ValueError("Unexpected dimensions or format for the small RGB crop")
+            rows = zlib.decompressobj()
+            stride = 3 * w + 1
+            decoded = rows.decompress(compressed, stride * h + 1)
+            if (not rows.eof or rows.unused_data or len(decoded) != stride * h
+                    or any(x > 4 for x in decoded[::stride])):
+                raise ValueError("PNG pixels are truncated or malformed")
+            return w, h
+        at = end
+    raise ValueError("PNG did not contain a complete image")
+
+
+def crop():
+    path = start(60, 300)
+    try:
+        with call(path + "/NextDocument") as response:
+            data = response.read(MAX_CROP_BYTES + 1)
+        if len(data) > MAX_CROP_BYTES:
+            raise ValueError("The small scan exceeded the expected size")
+        width, height = verify_png(data)
+        # 60 three-hundredths of an inch at 300 dpi. Allow device rounding.
+        if not (58 <= width <= 61 and 58 <= height <= 61):
+            raise ValueError(f"Expected a ~60 × 60 crop; got {width} × {height}")
+        print(f"PASS: complete {width} × {height} RGB PNG ({len(data)} bytes)")
+    finally:
+        cancel(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--status", action="store_true", help="read-only: do not move the scanner")
+    args = parser.parse_args()
+    try:
+        if args.status:
+            print(status().findtext(".//{*}State", "Unknown"))
+        else:
+            crop()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 503:
+            print("FAIL: scanner was unavailable before sending image data. "
+                  "Check the Canon for another job or a stuck scan session.", file=sys.stderr)
+        else:
+            print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, ET.ParseError, zlib.error) as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
