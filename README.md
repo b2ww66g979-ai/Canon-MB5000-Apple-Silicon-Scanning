@@ -78,3 +78,25 @@ reset of the local session ID after the finish request. No printer is contacted.
 The timing fix matters for non-whole-second values; it does not change the
 default 10-second timeout or prove why a physical scanner sometimes refuses a
 session.
+
+### Alternate Wi-Fi path: WS-Scan (WSD)
+
+The physical MB5060 advertises a separate WSD scanner service. On one tested
+printer, WSD continued to work while Image Capture's Canon driver and the
+BJNP backend could not start a scan. [Canon documents WSD scan in the MB5000
+LAN settings](https://ij.manual.canon/ij/webmanual/Manual/M/MB5000%20series/EN/UG/ug_changing_settings0300.html).
+
+```sh
+# Read scanner state without moving the scan head.
+python3 tools/wsd_scan.py 'http://PRINTER_IPV4/wsd/scanservice.cgi'
+# Explicitly request a small flatbed scan, only when no one else is scanning.
+python3 tools/wsd_scan.py 'http://PRINTER_IPV4/wsd/scanservice.cgi' --scan --dpi 300
+```
+
+Use the WSD scanner-service URL advertised by your own device, not its
+discovery metadata URL. The check verifies a returned JPEG decodes and removes
+its temporary files. It cancels only the job it requested if retrieval fails.
+
+Physical checks returned real JPEGs at 150, 300 and 600 dpi. This does not
+prove WSD fixes BJNP or that it can provide 1200 dpi or lossless originals.
+The command-line check is separate from the Image Capture bridge.
