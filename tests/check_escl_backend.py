@@ -113,7 +113,7 @@ def two_clients(config):
     print("overlapping clients: second got 503, first completed, daemon idle")
 
 
-def run(status, expected_status, expected_job):
+def run(status, expected_status, expected_job, early_cancel=False):
     with TemporaryDirectory(prefix="canon-escl-test-") as temp:
         config = Path(temp)
         (config / "dll.conf").write_text("test\n")
@@ -126,7 +126,8 @@ def run(status, expected_status, expected_job):
                 binary, "--interface=lo0", f"--listen-port={port}",
                 "--mdns-announce=false", "--web-interface=false",
                 "--hotplug=false", "--network-hotplug=false", "--debug=true",
-            ], env={**os.environ, "SANE_CONFIG_DIR": temp},
+            ], env={**os.environ, "SANE_CONFIG_DIR": temp,
+                       **({"CANON_TEST_DELAY_FIRST_ROW": "1"} if early_cancel else {})},
                 stdout=logfile, stderr=logfile)
             try:
                 for _ in range(100):
@@ -142,6 +143,28 @@ def run(status, expected_status, expected_job):
                 with call("/eSCL/ScannerCapabilities") as response:
                     assert b"Noname" in response.read()
                 path = check.start(60, 150)
+                if early_cancel:
+                    def read_early():
+                        try:
+                            with call(path + "/NextDocument") as response:
+                                return response.status, len(response.read())
+                        except HTTPError as exc:
+                            return exc.code, len(exc.read())
+                    with (config / "log").open() as observer, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        observer.seek(0, 2)
+                        future = pool.submit(read_early)
+                        for _ in range(150):
+                            if "TEST_BEFORE_FIRST_ROW" in observer.read():
+                                break
+                            time.sleep(0.015)
+                        else:
+                            raise AssertionError("No active first-row read to cancel")
+                        check.cancel(path)
+                        assert future.result(timeout=5) == (409, 0)
+                    assert job_state(path) == ("Canceled", "0"), job_state(path)
+                    check.idle()
+                    print("cancel raced with a failing first read: 409/0, Canceled instead of Aborted")
+                    return
                 try:
                     with call(path + "/NextDocument") as response:
                         assert response.status == expected_status
@@ -206,3 +229,5 @@ def run(status, expected_status, expected_job):
 
 run("SANE_STATUS_INVAL", 503, ("Aborted", "0"))
 run("Default", 200, ("Completed", "1"))
+
+run("SANE_STATUS_INVAL", 409, ("Canceled", "0"), early_cancel=True)

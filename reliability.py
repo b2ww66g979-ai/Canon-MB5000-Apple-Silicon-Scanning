@@ -330,3 +330,17 @@ replace("server/server.cpp", [
               response.setHeader("Server-Timing", timing);
             return response.send();"""),
 ])
+
+# The backend can return IO_ERROR as the user cancels its first read. Treat
+# that active job as canceled but never relabel a previously terminal job.
+replace("server/scanjob.cpp", [
+    ("  mAdfStatus = SANE_STATUS_GOOD;\n  switch (status) {", """  mAdfStatus = SANE_STATUS_GOOD;
+  if (mCancelRequested && (mState == pending || mState == processing))
+    status = SANE_STATUS_CANCELLED;
+  switch (status) {"""),
+    ("    case SANE_STATUS_CANCELLED:\n      mState = aborted;", "    case SANE_STATUS_CANCELLED:\n      mState = canceled;"),
+])
+replace("server/server.cpp", [
+    ("response.setStatus(job->isCancellationRequested()\n", "response.setStatus((job->isCancellationRequested() || job->state() == ScanJob::canceled)\n"),
+    ("        } else if (job->isCancellationRequested()) {", "        } else if (job->isCancellationRequested() || job->state() == ScanJob::canceled) {"),
+])

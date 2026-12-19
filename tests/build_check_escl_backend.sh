@@ -37,6 +37,15 @@ replace("server/server.cpp", [
           std::clog << "TEST_PRIMED" << std::endl;
           std::this_thread::sleep_for(std::chrono::milliseconds(1200));"""),
 ])
+replace("server/scanjob.cpp", [
+    ('#include <chrono>', '#include <chrono>\n#include <cstdlib>\n#include <thread>'),
+    ('      const auto status = mpSession->read(mFirstRow).status();',
+     """      if (std::getenv("CANON_TEST_DELAY_FIRST_ROW")) {
+        std::clog << "TEST_BEFORE_FIRST_ROW" << std::endl;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+      }
+      const auto status = mpSession->read(mFirstRow).status();"""),
+])
 PYTEST
 bash compile.sh
 nm airsaned > symbols.txt
