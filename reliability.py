@@ -167,3 +167,92 @@ replace("server/scanjob.cpp", [
         status = mpSession->read(buffer).status();
       }"""),
 ])
+
+# A scan can be canceled after priming but before any encoded bytes reach HTTP.
+# Delay sending successful headers until the encoder actually writes the body.
+replace("server/server.cpp", [
+    ("#include <cstring>", "#include <cstring>\n#include <functional>"),
+    ("namespace {\n", """namespace {
+
+class LazyScanBody final : public std::streambuf
+{
+public:
+  explicit LazyScanBody(std::function<std::ostream&()> start)
+    : mStart(std::move(start)) {}
+  bool started() const { return mOutput != nullptr; }
+
+protected:
+  std::streamsize xsputn(const char* data, std::streamsize size) override
+  {
+    if (size <= 0)
+      return 0;
+    if (!mOutput)
+      mOutput = &mStart();
+    return mOutput->rdbuf()->sputn(data, size);
+  }
+
+  int_type overflow(int_type value) override
+  {
+    if (traits_type::eq_int_type(value, traits_type::eof()))
+      return traits_type::not_eof(value);
+    const char byte = traits_type::to_char_type(value);
+    return xsputn(&byte, 1) == 1 ? value : traits_type::eof();
+  }
+
+  int sync() override
+  {
+    return mOutput ? mOutput->rdbuf()->pubsync() : 0;
+  }
+
+  pos_type seekoff(off_type offset, std::ios_base::seekdir direction,
+                   std::ios_base::openmode mode) override
+  {
+    if (mOutput)
+      return mOutput->rdbuf()->pubseekoff(offset, direction, mode);
+    if (offset == 0 && direction == std::ios_base::cur && mode == std::ios_base::out)
+      return pos_type(0);  // Encoders such as PDF ask for the initial position.
+    return pos_type(off_type(-1));
+  }
+
+private:
+  std::function<std::ostream&()> mStart;
+  std::ostream* mOutput = nullptr;
+};
+"""),
+    ("""          response.setStatus(HttpServer::HTTP_OK);
+          response.setHeader(HttpServer::HTTP_HEADER_CONTENT_TYPE, job->documentFormat());
+          response.setHeader(HttpServer::HTTP_HEADER_TRANSFER_ENCODING, "chunked");
+          job->finishTransfer(response.send());""", """          LazyScanBody body([&]() -> std::ostream& {
+            response.setStatus(HttpServer::HTTP_OK);
+            response.setHeader(HttpServer::HTTP_HEADER_CONTENT_TYPE, job->documentFormat());
+            response.setHeader(HttpServer::HTTP_HEADER_TRANSFER_ENCODING, "chunked");
+            return response.send();
+          });
+          std::ostream output(&body);
+          job->finishTransfer(output);
+          if (!body.started()) {
+            response.setStatus(job->isCancellationRequested()
+                ? HttpServer::HTTP_CONFLICT : HttpServer::HTTP_SERVICE_UNAVAILABLE);
+            response.send();
+          }"""),
+    ("""        } else if (job->adfStatus() == SANE_STATUS_NO_DOCS) {""", """        } else if (job->isCancellationRequested()) {
+          response.setStatus(HttpServer::HTTP_CONFLICT);
+          response.send();
+        } else if (job->adfStatus() == SANE_STATUS_NO_DOCS) {"""),
+])
+
+# The canceling HTTP thread marks intent before it can acquire the job worker.
+# Read that flag when reporting a response raced by cancellation.
+replace("server/scanjob.h", [
+    ("  ScanJob& cancel();", "  ScanJob& cancel();\n  bool isCancellationRequested() const;"),
+])
+replace("server/scanjob.cpp", [
+    ("ScanJob::State\nScanJob::state() const", """bool
+ScanJob::isCancellationRequested() const
+{
+  return p->mCancelRequested.load();
+}
+
+ScanJob::State
+ScanJob::state() const"""),
+])

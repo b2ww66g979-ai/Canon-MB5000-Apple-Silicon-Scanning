@@ -88,6 +88,22 @@ The timing fix matters for non-whole-second values; it does not change the
 default 10-second timeout or prove why a physical scanner sometimes refuses a
 session.
 
+### Offline eSCL cancellation check
+
+`bash tests/build_check_escl_backend.sh` uses the same source archives as
+the regular build, but compiles SANE's test backend instead of Canon's.
+It binds only a spare loopback port and does not contact a printer or
+announce a Bonjour service. It cancels a job after SANE has primed a row,
+but before the encoder writes, and checks for HTTP 409 with no bytes and
+a successful next scan. The production bridge does not add that test
+delay. On the physical MB5060, a 1200 dpi cancellation during startup
+returned 409 with no image, showed Canceled (0 images), and the next 1200 dpi
+PNG verified without restarting the printer. That test used a temporary
+AirScan instance, not a macOS Image Capture button click.
+
+Once actual image bytes have been sent, HTTP cannot replace the
+status of that response; a later cancel may still interrupt its body.
+
 ### Alternate Wi-Fi path: WS-Scan (WSD)
 
 The physical MB5060 advertises a separate WSD scanner service. On one tested
