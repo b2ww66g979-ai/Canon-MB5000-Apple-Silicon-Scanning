@@ -100,3 +100,32 @@ its temporary files. It cancels only the job it requested if retrieval fails.
 Physical checks returned real JPEGs at 150, 300 and 600 dpi. This does not
 prove WSD fixes BJNP or that it can provide 1200 dpi or lossless originals.
 The command-line check is separate from the Image Capture bridge.
+
+#### Optional WSD adapter for Image Capture on macOS
+
+Run the Python 3 adapter in the foreground, using your own advertised WSD
+scanner-service URL:
+
+```sh
+python3 tools/escl_wsd.py 'http://PRINTER_IPV4/wsd/scanservice.cgi' --bonjour
+```
+
+In Image Capture, choose **Canon MB5000 WSD** under **Shared**. Its eSCL
+listener binds to loopback and Bonjour registration is local to that Mac.
+There is no automatic device search or remote administration. For an
+endpoint-only check, omit `--bonjour`. Stop with Control-C when the scanner
+is idle. The standard AirScan/BJNP bridge uses a different port and can be
+kept installed, but only one path should scan at a time.
+
+This fallback is single-image, RGB, flatbed-only and relays the scanner's
+JPEG at 150, 300 or 600 dpi. Setting a lossless output format in Image
+Capture does not turn the JPEG source into a lossless acquisition. Keep the
+original path or use USB for higher-resolution/lossless work.
+
+On the MB5060 and MacBook Air, Image Capture displayed a real full-bed
+Overview using WSD. In a separate eSCL test, deleting an in-flight preview
+returned 204, the printer released it with zero images, and the next WSD
+scan returned a decodable JPEG without restarting the printer. This does
+not imply every hardware failure is fixed; the previous BJNP connection
+still sometimes refuses new jobs. Tests under `tests/` exercise the local
+adapter without a physical scanner.
